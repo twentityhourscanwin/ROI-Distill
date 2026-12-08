@@ -1,0 +1,11 @@
+_base_: convnext_wide_depth_s0.yaml
+experiment:
+  name: e45_d
+  description: 用原始训练集的每轮步数从类别均衡池取样。
+data:
+  use_cbgs: true
+  cbgs_match_original_length: true
+runtime:
+  output_dir: /mnt/nas_data/guqiupeng/ROI_LABEL_DISTILL/outputs/e45_d
+checkpoint:
+  milestone_epochs: [24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]
