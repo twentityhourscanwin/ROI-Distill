@@ -1,0 +1,11 @@
+_base_: convnext_wide_depth_s0.yaml
+experiment:
+  name: e45_c
+  description: 第24轮后同步线性衰减特征与响应蒸馏，至第36轮为零。
+loss:
+  kd_decay_start_epoch: 24
+  decay_response: true
+runtime:
+  output_dir: /mnt/nas_data/guqiupeng/ROI_LABEL_DISTILL/outputs/e45_c
+checkpoint:
+  milestone_epochs: [24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]
