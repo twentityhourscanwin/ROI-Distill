@@ -49,7 +49,10 @@ def build_trainer(config, experiment, *, for_evaluation=False):
     if config.ema.enabled and not for_evaluation:
         # Preserve the legacy callback's update-count convention until EMA is
         # independently migrated and numerically frozen.
-        total_samples = len(experiment.train_dataloader().dataset)
+        dataset = experiment.train_dataloader().dataset
+        total_samples = (len(dataset.infos) if config.data.get('cbgs_match_original_length')
+                         else len(dataset))
+        del dataset
         callbacks.insert(0, EMACallback(
             total_samples * config.runtime.max_epochs,
             dirpath=checkpoint_dir / 'ema',

@@ -205,7 +205,8 @@ class NuscDetDataset(Dataset):
                  sweep_idxes=list(),
                  key_idxes=list(),
                  use_fusion=False,
-                 history_fallback='previous_valid'):
+                 history_fallback='previous_valid',
+                 cbgs_seed=None):
         """Dataset used for bevdetection task.
         Args:
             ida_aug_conf (dict): Config for ida augmentation.
@@ -246,7 +247,9 @@ class NuscDetDataset(Dataset):
         self.use_cbgs = use_cbgs
         if self.use_cbgs:
             self.cat2id = {name: i for i, name in enumerate(self.classes)}
-            self.sample_indices = self._get_sample_indices()
+            # Every rank must build the same pool before sharding its positions.
+            rng = np.random if cbgs_seed is None else np.random.RandomState(cbgs_seed)
+            self.sample_indices = self._get_sample_indices(rng)
         self.num_sweeps = num_sweeps
         self.img_mean = np.array(img_conf['img_mean'], np.float32)
         self.img_std = np.array(img_conf['img_std'], np.float32)
@@ -271,7 +274,7 @@ class NuscDetDataset(Dataset):
         self.max_lidar_points_num = 320000
 
 
-    def _get_sample_indices(self):
+    def _get_sample_indices(self, rng=np.random):
         """Load annotations from ann_file.
 
         Args:
@@ -291,6 +294,8 @@ class NuscDetDataset(Dataset):
                 class_sample_idxs[self.cat2id[gt_name]].append(idx)
         duplicated_samples = sum(
             [len(v) for _, v in class_sample_idxs.items()])
+        if not duplicated_samples:
+            raise ValueError('CBGS requires nonempty class buckets')
         class_distribution = {
             k: len(v) / duplicated_samples
             for k, v in class_sample_idxs.items()
@@ -299,11 +304,12 @@ class NuscDetDataset(Dataset):
         sample_indices = []
 
         frac = 1.0 / len(self.classes)
+        if not all(class_distribution.values()):
+            raise ValueError('CBGS requires examples of every configured class')
         ratios = [frac / v for v in class_distribution.values()]
         for cls_inds, ratio in zip(list(class_sample_idxs.values()), ratios):
-            sample_indices += np.random.choice(cls_inds,
-                                               int(len(cls_inds) *
-                                                   ratio)).tolist()
+            sample_indices.extend(
+                rng.choice(cls_inds, int(len(cls_inds) * ratio)).tolist())
         return sample_indices
 
     def sample_ida_augmentation(self):

@@ -148,6 +148,15 @@ def validate_config(
     )
 
     pure_student = config.student.training_mode == "pure_student"
+    if config.data.cbgs_match_original_length:
+        _require(config.data.use_cbgs and not pure_student,
+                 "cbgs_match_original_length requires CBGS and distillation", errors)
+    start = config.loss.kd_decay_start_epoch
+    if start is not None:
+        _require(not pure_student and 1 <= start < config.runtime.max_epochs,
+                 "kd_decay_start_epoch must be a distillation epoch before the last", errors)
+    _require(not config.loss.decay_response or start is not None,
+             "decay_response requires kd_decay_start_epoch", errors)
     if pure_student:
         _require(config.loss.feature_weight == 0 and config.loss.response_weight == 0,
                  "pure_student requires both KD weights to be zero", errors)

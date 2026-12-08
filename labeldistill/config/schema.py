@@ -82,6 +82,7 @@ class DataConfig:
     split: str = "train"
     num_workers: int = 4
     use_cbgs: bool = False
+    cbgs_match_original_length: bool = False
     # Version 1 preserves saved experiments; version 2 fixes RGB/depth inputs.
     preprocessing_version: int = 1
     correct_rgb: Optional[bool] = None
@@ -218,6 +219,8 @@ class LossConfig:
     feature_weight: float = MISSING
     response_weight: float = 1.0
     response_bbox_scope: str = "all_gt"
+    kd_decay_start_epoch: Optional[int] = None
+    decay_response: bool = False
 
 
 @dataclass

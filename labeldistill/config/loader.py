@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from omegaconf import DictConfig, ListConfig, OmegaConf
+from omegaconf import DictConfig, ListConfig, OmegaConf, open_dict, read_write
 
 from .schema import LabelDistillConfig
 from .validation import validate_config
@@ -152,6 +152,17 @@ def load_and_resolve_config(
             source_path.parent,
         )
     validate_config(resolved, root, require_checkpoint=require_checkpoint)
+    if claimed_derived is not None:
+        # Resume compares the complete saved configuration with the checkpoint.
+        # Preserve omitted, inactive options in snapshots predating these fields.
+        for section, key, default in (
+            ("data", "cbgs_match_original_length", False),
+            ("loss", "kd_decay_start_epoch", None),
+            ("loss", "decay_response", False),
+        ):
+            if key not in merged[section] and resolved[section][key] == default:
+                with read_write(resolved[section]), open_dict(resolved[section]):
+                    del resolved[section][key]
     if claimed_derived is not None and not overrides:
         actual_derived = OmegaConf.to_container(resolved.derived, resolve=True)
         if claimed_derived != actual_derived:

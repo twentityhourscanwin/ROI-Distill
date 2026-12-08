@@ -9,10 +9,37 @@ import torch.nn.functional as F
 from mmengine.optim import build_optim_wrapper
 from omegaconf import OmegaConf
 from torch.optim.lr_scheduler import LambdaLR, MultiStepLR
+from torch.utils.data.distributed import DistributedSampler
 
 from labeldistill.datasets.nusc_det_dataset_lidar import NuscDetDataset, collate_fn
 from labeldistill.experiments.image_optimizer_groups import ImageOptimizerGroups
 from labeldistill.exps.nuscenes.base_exp import LabelDistillModel as BaseExperiment
+
+
+class BudgetCBGSSampler(DistributedSampler):
+    """Shuffle the full class pool, keeping the original DDP epoch budget."""
+
+    def __init__(self, original_size, pool_size, num_replicas, rank, seed):
+        super().__init__(range(original_size), num_replicas=num_replicas,
+                         rank=rank, seed=seed)
+        if pool_size < self.total_size:
+            raise ValueError('CBGS pool is smaller than the distributed epoch budget')
+        self.pool_size = pool_size
+
+    def __iter__(self):
+        generator = torch.Generator().manual_seed(self.seed + self.epoch)
+        positions = torch.randperm(self.pool_size, generator=generator)
+        return iter(positions[self.rank:self.total_size:self.num_replicas].tolist())
+
+
+def kd_weights(loss, epoch, max_epochs):
+    """Use one-based training epochs, including both endpoints of the ramp."""
+    start = loss.get('kd_decay_start_epoch')
+    if start is None or epoch <= start:
+        return loss.feature_weight, loss.response_weight
+    factor = max(0, max_epochs - epoch) / (max_epochs - start)
+    response = loss.response_weight * factor if loss.get('decay_response', False) else loss.response_weight
+    return loss.feature_weight * factor, response
 
 
 def _select_response_bbox_masks(scope, match_result):
@@ -209,8 +236,13 @@ class J4Experiment(BaseExperiment):
 
         weighted_detection = detection_loss * self.loss_weights['detection']
         weighted_depth = depth_loss * self.loss_weights['depth']
-        weighted_feature = feature_loss * self.loss_weights['feature']
-        weighted_response = response_loss * self.loss_weights['response']
+        feature_weight, response_weight = kd_weights(
+            self.config.loss, self.current_epoch + 1, self.config.runtime.max_epochs)
+        weighted_feature = feature_loss * feature_weight
+        weighted_response = response_loss * response_weight
+        if self.config.loss.get('kd_decay_start_epoch') is not None and batch_idx == 0:
+            self.log('train/feature_weight', feature_weight, on_step=True, on_epoch=False)
+            self.log('train/response_weight', response_weight, on_step=True, on_epoch=False)
         total_loss = (
             weighted_detection + weighted_depth
             + weighted_feature + weighted_response)
@@ -354,6 +386,7 @@ class J4Experiment(BaseExperiment):
         info_paths = (
             [self.train_info_paths, self.val_info_paths]
             if self.use_train_val else self.train_info_paths)
+        match_budget = self.config.data.get('cbgs_match_original_length', False)
         dataset = NuscDetDataset(
             ida_aug_conf=self.ida_aug_conf,
             bda_aug_conf=self.bda_aug_conf,
@@ -362,6 +395,7 @@ class J4Experiment(BaseExperiment):
             info_paths=info_paths,
             is_train=True,
             use_cbgs=self.data_use_cbgs,
+            cbgs_seed=self.config.experiment.seed if match_budget else None,
             img_conf=self.img_conf,
             num_sweeps=self.num_sweeps,
             sweep_idxes=self.sweep_idxes,
@@ -371,6 +405,14 @@ class J4Experiment(BaseExperiment):
             use_fusion=self.use_fusion,
             history_fallback=self.config.data.train_history_fallback,
         )
+        sampler = None
+        if match_budget:
+            # EMA inspects this loader before Lightning attaches a trainer.
+            dist = torch.distributed
+            replicas = dist.get_world_size() if dist.is_initialized() else 1
+            rank = dist.get_rank() if dist.is_initialized() else 0
+            sampler = BudgetCBGSSampler(
+                len(dataset.infos), len(dataset), replicas, rank, self.config.experiment.seed)
         return torch.utils.data.DataLoader(
             dataset,
             batch_size=self.batch_size_per_device,
@@ -379,7 +421,7 @@ class J4Experiment(BaseExperiment):
             shuffle=False,
             collate_fn=partial(
                 collate_fn, is_return_depth=True, is_return_lidar=True),
-            sampler=None,
+            sampler=sampler,
         )
 
     def configure_optimizers(self):
