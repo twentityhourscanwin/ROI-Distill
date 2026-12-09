@@ -1,0 +1,6 @@
+_base_: convnext_wide_depth_s0.yaml
+experiment:
+  name: e46_matched_object_sampling
+  description: 按实际匹配对象曝光均衡采样，保持 E37 训练预算。
+runtime:
+  output_dir: /mnt/nas_data/guqiupeng/ROI_LABEL_DISTILL/outputs/e46_matched_object_sampling

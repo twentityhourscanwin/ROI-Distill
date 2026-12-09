@@ -105,6 +105,8 @@ def main():
                     overrides.append(f'runtime.resume_from={Path(args.checkpoint).resolve()}')
             bundle = load_training_bundle(source_path, overrides, project_root)
         config = bundle.config
+        if config.experiment.name == 'e46_matched_object_sampling':
+            raise ValueError('E46 requires bash scripts/dlc/train_e46.sh to prepare and load its sampling plan')
         pl.seed_everything(config.experiment.seed, workers=True)
         # Lightning's subprocess DDP launcher re-enters this module once per rank.
         # Persist shared audit artifacts only from local rank zero.
