@@ -1,0 +1,13 @@
+_base_: b1_center_proposal.yaml
+
+experiment:
+  name: r50_ablation_row3
+
+region:
+  mask:
+    peak: matched_one
+  scaler:
+    enabled: true
+
+runtime:
+  output_dir: outputs/r50_ablation_row3

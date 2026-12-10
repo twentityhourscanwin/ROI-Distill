@@ -164,6 +164,7 @@ class ValueConfig:
 
 @dataclass
 class MaskConfig:
+    peak: str = "teacher_value"
     type: str = "quality_aware_mask_v3"
     w_low: Optional[float] = None
     w_high: Optional[float] = None

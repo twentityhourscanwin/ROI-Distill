@@ -51,6 +51,10 @@ def _package_version(name: str) -> str:
 
 
 def _git_commit(project_root: Optional[Path]) -> str:
+    # git archive substitutes only for an actual commit, never for a raw tree.
+    revision = "$Format:%H$"
+    if len(revision) == 40 and all(c in "0123456789abcdef" for c in revision):
+        return revision
     if project_root is None:
         return "unavailable"
     try:

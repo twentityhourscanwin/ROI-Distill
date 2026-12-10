@@ -199,6 +199,18 @@ def validate_config(
             "proposal_center_only requires B1 matching/value and per_gt_gaussian",
             errors,
         )
+    peak = config.region.mask.peak
+    _require(peak in {"teacher_value", "matched_one", "effective_one"},
+             "unknown region.mask.peak", errors)
+    if peak != "teacher_value":
+        _require(
+            config.matching.type == "scale_conditioned_center_distance"
+            and config.region.value.type == "normalized_squared_margin"
+            and config.region.mask.type == "per_gt_gaussian"
+            and config.loss.response_bbox_scope == "matched_gt",
+            "uniform feature peaks require continuous matching, circular kernels "
+            "and matched_gt bbox response", errors,
+        )
     w_low = config.region.mask.w_low
     w_high = config.region.mask.w_high
     if config.region.mask.type == "quality_aware_mask_v3":

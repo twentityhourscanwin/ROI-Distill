@@ -119,6 +119,7 @@ def build_experiment(bundle, *, model_cls=LabelDistill,
             small_class_ids=small_class_ids,
             mask_type=config.region.mask.type,
             overlap_merge=config.region.mask.overlap_merge,
+            peak=config.region.mask.peak,
         )
     return experiment_cls(
         config=config,

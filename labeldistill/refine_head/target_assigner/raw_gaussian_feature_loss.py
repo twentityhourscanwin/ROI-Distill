@@ -38,7 +38,7 @@ class RawGaussianUnionFeatureLoss(nn.Module):
     def __init__(self, *, point_cloud_range, feature_map_size,
                  gaussian_overlap=0.1, min_radius=2,
                  small_class_ids=(), mask_type='per_gt_gaussian',
-                 overlap_merge='max'):
+                 overlap_merge='max', peak='teacher_value'):
         super().__init__()
         if len(point_cloud_range) != 6:
             raise ValueError('point_cloud_range must contain six values')
@@ -61,6 +61,9 @@ class RawGaussianUnionFeatureLoss(nn.Module):
         self.small_class_ids = frozenset(int(value) for value in small_class_ids)
         self.mask_type = mask_type
         self.overlap_merge = overlap_merge
+        if peak not in {'teacher_value', 'matched_one', 'effective_one'}:
+            raise ValueError(f'Unsupported feature peak {peak!r}')
+        self.peak = peak
 
     def _draw_base_mask(self, box, *, device):
         if self.mask_type == 'per_gt_elliptical_gaussian':
@@ -237,6 +240,11 @@ class RawGaussianUnionFeatureLoss(nn.Module):
             effective = match_result.effective_gt_mask[batch_idx]
             matched = match_result.matched_mask[batch_idx]
             values = match_result.teacher_values[batch_idx].float()
+            teacher_values = values
+            if self.peak == 'matched_one':
+                values = matched.float()
+            elif self.peak == 'effective_one':
+                values = effective.float()
             feat_width, feat_height = self.feature_map_size
             merged_base_mask = torch.zeros(
                 (feat_height, feat_width), device=device,
@@ -259,7 +267,7 @@ class RawGaussianUnionFeatureLoss(nn.Module):
                 # Only drawable GTs participate in the mask and diagnostics.
                 local_effective += 1.0
                 local_matched += matched[gt_idx].float()
-                local_value_sum += value
+                local_value_sum += teacher_values[gt_idx]
 
                 weighted_mask = value * base_mask
                 merged_base_mask = self._merge(
