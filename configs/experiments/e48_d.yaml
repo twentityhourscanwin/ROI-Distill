@@ -1,0 +1,10 @@
+_base_: convnext_wide_depth_s0.yaml
+experiment:
+  name: e48_d
+  description: E48-D，固定 E37 seed 0，历史帧偏移 -1、-2、-4、-6。
+data:
+  key_idxes: [-1, -2, -4, -6]
+runtime:
+  output_dir: /mnt/nas_data/guqiupeng/ROI_LABEL_DISTILL/outputs/e48_d
+checkpoint:
+  milestone_epochs: [6, 12, 18, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]
