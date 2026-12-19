@@ -51,7 +51,11 @@ def run_stage(command, *, cwd, log, record):
         raise RuntimeError(f"stage failed with exit {proc.returncode}; see {log}")
 
 
-def main():
+def main(*, e49=False):
+    if e49:
+        from labeldistill.evaluation import e49 as spec
+    else:
+        spec = sys.modules[__name__]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gpus", type=int, default=16)
     parser.add_argument("--batch-size", type=int, default=4)
@@ -65,10 +69,10 @@ def main():
     if torch.cuda.device_count() < args.gpus:
         parser.error(f"requested {args.gpus} devices, visible {torch.cuda.device_count()}")
     output = unique_output(args.output_dir or OUTPUT_ROOT / (
-        "e38_tta_" + ("smoke_" if args.smoke else "") +
+        ("e49_tta_" if e49 else "e38_tta_") + ("smoke_" if args.smoke else "") +
         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")))
-    state = {"status": "preparing", "started_utc": now(), "checkpoint": str(CHECKPOINT),
-             "source_config": str(SOURCE_CONFIG), "output_dir": str(output),
+    state = {"status": "preparing", "started_utc": now(), "checkpoint": str(spec.CHECKPOINT),
+             "source_config": str(spec.SOURCE_CONFIG), "output_dir": str(output),
              "argv": sys.argv, "commit": subprocess.check_output(
                  ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
              "smoke": args.smoke, "gpus": args.gpus, "batch_size": args.batch_size,
@@ -78,14 +82,14 @@ def main():
     print(f"output_dir={output}", flush=True)
     try:
         print("Checking fixed checkpoint SHA256...", flush=True)
-        state["checkpoint_sha256"] = sha256(CHECKPOINT)
-        if state["checkpoint_sha256"] != CHECKPOINT_SHA256:
+        state["checkpoint_sha256"] = sha256(spec.CHECKPOINT)
+        if state["checkpoint_sha256"] != spec.CHECKPOINT_SHA256:
             raise ValueError("fixed seed0 epoch30 checkpoint hash mismatch")
-        state["source_config_sha256"] = sha256(SOURCE_CONFIG)
-        if state["source_config_sha256"] != SOURCE_CONFIG_SHA256:
+        state["source_config_sha256"] = sha256(spec.SOURCE_CONFIG)
+        if state["source_config_sha256"] != spec.SOURCE_CONFIG_SHA256:
             raise ValueError("fixed source config hash mismatch")
         from labeldistill.config import load_and_resolve_config, save_config_artifacts
-        bundle = load_and_resolve_config(str(SOURCE_CONFIG), [
+        bundle = load_and_resolve_config(str(spec.SOURCE_CONFIG), [
             f"runtime.output_dir={output / 'config'}",
             f"runtime.gpus={args.gpus}", f"runtime.batch_size_per_device={args.batch_size}",
             f"data.num_workers={args.workers}", "evaluation.run_metrics=false",
@@ -95,6 +99,12 @@ def main():
             raise ValueError("unexpected fixed training configuration")
         if c.data.correct_rgb or not c.data.correct_depth or str(c.runtime.precision) != "16":
             raise ValueError("unexpected preprocessing/precision")
+        if e49:
+            spec.validate(c)
+            from labeldistill.evaluation.tta_combinations import VAL_INFO_SHA256
+            state["val_sha256"] = sha256(ROOT / c.data.root / c.data.val_info)
+            if state["val_sha256"] != VAL_INFO_SHA256:
+                raise ValueError("validation split checksum mismatch")
         sources = list((ROOT / "labeldistill/evaluation").glob("*.py"))
         sources.extend([ROOT / "scripts/dlc/evaluate_tta.sh"])
         save_config_artifacts(bundle, source_files=sources)
@@ -109,8 +119,10 @@ def main():
             worker += ["-m", "torch.distributed.run", "--standalone",
                        f"--nproc_per_node={args.gpus}"]
         worker += ["-m", "labeldistill.evaluation.tta_worker",
-                   "--config", str(config), "--checkpoint", str(CHECKPOINT),
+                   "--config", str(config), "--checkpoint", str(spec.CHECKPOINT),
                    "--output-dir", str(output)]
+        if e49:
+            worker.append("--e49")
         worker += (["--indices", ",".join(map(str, SMOKE_INDICES))]
                    if args.smoke else ["--full-val"])
         state["stages"]["inference_and_merge"] = {}

@@ -72,7 +72,12 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--indices")
     mode.add_argument("--full-val", action="store_true")
+    parser.add_argument("--e49", action="store_true")
     args = parser.parse_args()
+    groups = GROUPS
+    if args.e49:
+        from labeldistill.evaluation import e49
+        groups = e49.groups()
     rank = int(os.environ.get("RANK", "0"))
     world = int(os.environ.get("WORLD_SIZE", "1"))
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
@@ -81,6 +86,10 @@ def main():
         torch.distributed.init_process_group("gloo", timeout=timedelta(hours=2))
     bundle = load_and_resolve_config(args.config, [], project_root=str(ROOT))
     config = bundle.config
+    if args.e49:
+        e49.validate(config)
+        if Path(args.checkpoint) != e49.CHECKPOINT:
+            raise ValueError("wrong E49 checkpoint")
     if world != config.runtime.gpus:
         raise ValueError("worker world size differs from configured devices")
     pl.seed_everything(config.experiment.seed, workers=True)
@@ -108,7 +117,7 @@ def main():
     if rank == 0:
         save_json(out / "views.json", {
             "views": {k: asdict(v) for k, v in VIEW_SPECS.items()},
-            "groups": GROUPS, "indices": indices, "tokens": expected_tokens,
+            "groups": groups, "indices": indices, "tokens": expected_tokens,
             "history_fallback": "previous_valid"})
     for view_name, view in VIEW_SPECS.items():
         started = time.perf_counter()
@@ -160,7 +169,7 @@ def main():
     for name, recs in by_view.items():
         if [rec["meta"]["token"] for rec in recs] != local_tokens:
             raise ValueError(f"cached view alignment mismatch: {name}")
-    for group_name, views in GROUPS.items():
+    for group_name, views in groups.items():
         records = []
         for pos, token in enumerate(local_tokens):
             meta = by_view["identity"][pos]["meta"]
@@ -178,7 +187,7 @@ def main():
         return
     summary = {"status": "complete", "samples": len(indices), "full_val": args.full_val,
                "groups": {}, "views": len(VIEW_SPECS), "finished_utc": None}
-    for group_name in GROUPS:
+    for group_name in groups:
         group_out = out / "groups" / group_name
         shards = [torch.load(group_out / f"rank_{i:03d}.pt",
                             map_location="cpu", weights_only=False) for i in range(world)]
@@ -188,7 +197,8 @@ def main():
         evaluator = DetNuscEvaluator(
             class_names=list(config.classes.names), data_root=experiment.data_root,
             output_dir=str(group_out))
-        if args.full_val:
+        score = args.full_val and (not args.e49 or group_name == "B0")
+        if score:
             evaluator.evaluate(predictions, metas)
         else:
             evaluator.format_results(predictions, metas)
@@ -199,8 +209,8 @@ def main():
             raise ValueError("formatted token coverage mismatch")
         result = {"samples": len(records), "output_dir": str(group_out),
                   "results_sha256": sha256(result_file),
-                  "constituent_views": GROUPS[group_name]}
-        if args.full_val:
+                  "constituent_views": groups[group_name]}
+        if score:
             metrics = json.loads((group_out / "metrics_summary.json").read_text())
             result.update(mAP=metrics["mean_ap"], NDS=metrics["nd_score"],
                           tp_errors=metrics["tp_errors"],
@@ -210,6 +220,8 @@ def main():
                 raise ValueError("invalid metrics")
         summary["groups"][group_name] = result
         save_json(group_out / "val_audit.json", result)
+    if args.e49:
+        e49.finish(summary, out, expected_tokens, config)
     summary["finished_utc"] = now()
     save_json(out / "summary.json", summary)
 
