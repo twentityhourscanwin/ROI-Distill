@@ -73,11 +73,20 @@ def main():
     mode.add_argument("--indices")
     mode.add_argument("--full-val", action="store_true")
     parser.add_argument("--e49", action="store_true")
+    parser.add_argument("--e51-model", choices=["A", "E"])
+    parser.add_argument("--angle", type=float)
     args = parser.parse_args()
+    if bool(args.e51_model) != (args.angle is not None) or (args.e51_model and args.e49):
+        parser.error("E51 requires model and angle and excludes E49")
+    forward_views = VIEW_SPECS
     groups = GROUPS
     if args.e49:
         from labeldistill.evaluation import e49
         groups = e49.groups()
+    if args.e51_model:
+        from labeldistill.evaluation import e51
+        forward_views, groups = e51.recipes(args.angle)
+        VIEW_SPECS.update(forward_views)
     rank = int(os.environ.get("RANK", "0"))
     world = int(os.environ.get("WORLD_SIZE", "1"))
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
@@ -90,6 +99,8 @@ def main():
         e49.validate(config)
         if Path(args.checkpoint) != e49.CHECKPOINT:
             raise ValueError("wrong E49 checkpoint")
+    if args.e51_model:
+        e51.validate(args.e51_model, config, args.checkpoint)
     if world != config.runtime.gpus:
         raise ValueError("worker world size differs from configured devices")
     pl.seed_everything(config.experiment.seed, workers=True)
@@ -111,15 +122,18 @@ def main():
         raise ValueError("input token duplication")
     owned = partition_indices(indices, rank, world)
     out = args.output_dir
+    if args.e51_model:
+        cache, digest, base_hash = e51.inputs(
+            args.e51_model, not args.full_val, world, expected_tokens)
     timing = {"rank": rank, "world_size": world, "samples": len(owned),
               "device": torch.cuda.get_device_name(local_rank), "views": {},
-              "native_identity_exact": True}
+              "native_identity_exact": None if args.e51_model else True}
     if rank == 0:
         save_json(out / "views.json", {
             "views": {k: asdict(v) for k, v in VIEW_SPECS.items()},
             "groups": groups, "indices": indices, "tokens": expected_tokens,
             "history_fallback": "previous_valid"})
-    for view_name, view in VIEW_SPECS.items():
+    for view_name, view in forward_views.items():
         started = time.perf_counter()
         dataset = make_dataset(experiment, view)
         loader = DataLoader(
@@ -164,8 +178,10 @@ def main():
     # Each rank merges its own nonoverlapping partition, retaining all raw views.
     by_view = {name: torch.load(
         out / "candidates" / name / f"rank_{rank:03d}.pt",
-        map_location="cpu", weights_only=False) for name in VIEW_SPECS}
+        map_location="cpu", weights_only=False) for name in forward_views}
     local_tokens = [dataset.infos[i]["sample_token"] for i in owned]
+    if args.e51_model:
+        by_view.update(e51.load_rank(cache, rank, local_tokens))
     for name, recs in by_view.items():
         if [rec["meta"]["token"] for rec in recs] != local_tokens:
             raise ValueError(f"cached view alignment mismatch: {name}")
@@ -197,7 +213,9 @@ def main():
         evaluator = DetNuscEvaluator(
             class_names=list(config.classes.names), data_root=experiment.data_root,
             output_dir=str(group_out))
-        score = args.full_val and (not args.e49 or group_name == "B0")
+        if args.e51_model:
+            e51.check_outputs([r["prediction"][0] for r in records])
+        score = args.full_val and not args.e51_model and (not args.e49 or group_name == "B0")
         if score:
             evaluator.evaluate(predictions, metas)
         else:
@@ -222,6 +240,9 @@ def main():
         save_json(group_out / "val_audit.json", result)
     if args.e49:
         e49.finish(summary, out, expected_tokens, config)
+    if args.e51_model:
+        summary.update(model=args.e51_model, angle=args.angle, new_views=list(forward_views))
+        e51.finish(summary, out, expected_tokens, config, cache, digest, base_hash)
     summary["finished_utc"] = now()
     save_json(out / "summary.json", summary)
 

@@ -51,7 +51,7 @@ def run_stage(command, *, cwd, log, record):
         raise RuntimeError(f"stage failed with exit {proc.returncode}; see {log}")
 
 
-def main(*, e49=False):
+def main(*, e49=False, e51=False):
     if e49:
         from labeldistill.evaluation import e49 as spec
     else:
@@ -62,14 +62,23 @@ def main(*, e49=False):
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--output-dir", type=Path)
+    if e51:
+        from labeldistill.evaluation import e51 as sweep
+        parser.add_argument("--model", choices=["A", "E"], required=True)
+        parser.add_argument("--angle", type=float, choices=sweep.ANGLES, required=True)
     args = parser.parse_args()
+    if e51:
+        if args.model == "E":
+            from labeldistill.evaluation import e49 as spec
+        if args.gpus != (2 if args.smoke else 16) or args.batch_size != 4:
+            parser.error("E51 requires batch 4 and 2 smoke or 16 full devices")
     import torch
     if args.gpus < 1 or args.batch_size < 1 or args.workers < 0:
         parser.error("gpus/batch-size must be positive; workers nonnegative")
     if torch.cuda.device_count() < args.gpus:
         parser.error(f"requested {args.gpus} devices, visible {torch.cuda.device_count()}")
     output = unique_output(args.output_dir or OUTPUT_ROOT / (
-        ("e49_tta_" if e49 else "e38_tta_") + ("smoke_" if args.smoke else "") +
+        ("e51_tta_" if e51 else "e49_tta_" if e49 else "e38_tta_") + ("smoke_" if args.smoke else "") +
         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")))
     state = {"status": "preparing", "started_utc": now(), "checkpoint": str(spec.CHECKPOINT),
              "source_config": str(spec.SOURCE_CONFIG), "output_dir": str(output),
@@ -99,8 +108,11 @@ def main(*, e49=False):
             raise ValueError("unexpected fixed training configuration")
         if c.data.correct_rgb or not c.data.correct_depth or str(c.runtime.precision) != "16":
             raise ValueError("unexpected preprocessing/precision")
-        if e49:
-            spec.validate(c)
+        if e51:
+            sweep.validate(args.model, c, spec.CHECKPOINT)
+        if e49 or e51:
+            if e49:
+                spec.validate(c)
             from labeldistill.evaluation.tta_combinations import VAL_INFO_SHA256
             state["val_sha256"] = sha256(ROOT / c.data.root / c.data.val_info)
             if state["val_sha256"] != VAL_INFO_SHA256:
@@ -123,6 +135,8 @@ def main(*, e49=False):
                    "--output-dir", str(output)]
         if e49:
             worker.append("--e49")
+        if e51:
+            worker += ["--e51-model", args.model, "--angle", str(args.angle)]
         worker += (["--indices", ",".join(map(str, SMOKE_INDICES))]
                    if args.smoke else ["--full-val"])
         state["stages"]["inference_and_merge"] = {}
