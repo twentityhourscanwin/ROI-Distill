@@ -75,7 +75,10 @@ def main():
     parser.add_argument("--e49", action="store_true")
     parser.add_argument("--e51-model", choices=["A", "E"])
     parser.add_argument("--angle", type=float)
+    parser.add_argument("--e52", action="store_true")
     args = parser.parse_args()
+    if args.e52 and args.e51_model != "E":
+        parser.error("E52 requires E48-E")
     if bool(args.e51_model) != (args.angle is not None) or (args.e51_model and args.e49):
         parser.error("E51 requires model and angle and excludes E49")
     forward_views = VIEW_SPECS
@@ -85,7 +88,11 @@ def main():
         groups = e49.groups()
     if args.e51_model:
         from labeldistill.evaluation import e51
-        forward_views, groups = e51.recipes(args.angle)
+        sweep = e51
+        if args.e52:
+            from labeldistill.evaluation import e52 as sweep
+            VIEW_SPECS.update(sweep.OLD)
+        forward_views, groups = sweep.recipes(args.angle)
         VIEW_SPECS.update(forward_views)
     rank = int(os.environ.get("RANK", "0"))
     world = int(os.environ.get("WORLD_SIZE", "1"))
@@ -100,7 +107,7 @@ def main():
         if Path(args.checkpoint) != e49.CHECKPOINT:
             raise ValueError("wrong E49 checkpoint")
     if args.e51_model:
-        e51.validate(args.e51_model, config, args.checkpoint)
+        sweep.validate(args.e51_model, config, args.checkpoint)
     if world != config.runtime.gpus:
         raise ValueError("worker world size differs from configured devices")
     pl.seed_everything(config.experiment.seed, workers=True)
@@ -125,6 +132,8 @@ def main():
     if args.e51_model:
         cache, digest, base_hash = e51.inputs(
             args.e51_model, not args.full_val, world, expected_tokens)
+        if args.e52:
+            pair_cache, _ = sweep.prior(not args.full_val, expected_tokens, base_hash)
     timing = {"rank": rank, "world_size": world, "samples": len(owned),
               "device": torch.cuda.get_device_name(local_rank), "views": {},
               "native_identity_exact": None if args.e51_model else True}
@@ -182,6 +191,8 @@ def main():
     local_tokens = [dataset.infos[i]["sample_token"] for i in owned]
     if args.e51_model:
         by_view.update(e51.load_rank(cache, rank, local_tokens))
+        if args.e52:
+            by_view.update(sweep.load_pair(pair_cache, rank, local_tokens))
     for name, recs in by_view.items():
         if [rec["meta"]["token"] for rec in recs] != local_tokens:
             raise ValueError(f"cached view alignment mismatch: {name}")
@@ -242,7 +253,7 @@ def main():
         e49.finish(summary, out, expected_tokens, config)
     if args.e51_model:
         summary.update(model=args.e51_model, angle=args.angle, new_views=list(forward_views))
-        e51.finish(summary, out, expected_tokens, config, cache, digest, base_hash)
+        sweep.finish(summary, out, expected_tokens, config, cache, digest, base_hash)
     summary["finished_utc"] = now()
     save_json(out / "summary.json", summary)
 

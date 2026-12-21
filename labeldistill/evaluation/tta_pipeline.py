@@ -51,7 +51,7 @@ def run_stage(command, *, cwd, log, record):
         raise RuntimeError(f"stage failed with exit {proc.returncode}; see {log}")
 
 
-def main(*, e49=False, e51=False):
+def main(*, e49=False, e51=False, e52=False):
     if e49:
         from labeldistill.evaluation import e49 as spec
     else:
@@ -63,8 +63,12 @@ def main(*, e49=False, e51=False):
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--output-dir", type=Path)
     if e51:
-        from labeldistill.evaluation import e51 as sweep
-        parser.add_argument("--model", choices=["A", "E"], required=True)
+        if e52:
+            from labeldistill.evaluation import e52 as sweep
+            parser.set_defaults(model="E")
+        else:
+            from labeldistill.evaluation import e51 as sweep
+            parser.add_argument("--model", choices=["A", "E"], required=True)
         parser.add_argument("--angle", type=float, choices=sweep.ANGLES, required=True)
     args = parser.parse_args()
     if e51:
@@ -78,7 +82,7 @@ def main(*, e49=False, e51=False):
     if torch.cuda.device_count() < args.gpus:
         parser.error(f"requested {args.gpus} devices, visible {torch.cuda.device_count()}")
     output = unique_output(args.output_dir or OUTPUT_ROOT / (
-        ("e51_tta_" if e51 else "e49_tta_" if e49 else "e38_tta_") + ("smoke_" if args.smoke else "") +
+        ("e52_tta_" if e52 else "e51_tta_" if e51 else "e49_tta_" if e49 else "e38_tta_") + ("smoke_" if args.smoke else "") +
         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")))
     state = {"status": "preparing", "started_utc": now(), "checkpoint": str(spec.CHECKPOINT),
              "source_config": str(spec.SOURCE_CONFIG), "output_dir": str(output),
@@ -137,6 +141,8 @@ def main(*, e49=False, e51=False):
             worker.append("--e49")
         if e51:
             worker += ["--e51-model", args.model, "--angle", str(args.angle)]
+            if e52:
+                worker.append("--e52")
         worker += (["--indices", ",".join(map(str, SMOKE_INDICES))]
                    if args.smoke else ["--full-val"])
         state["stages"]["inference_and_merge"] = {}
